@@ -4,5 +4,5 @@ node_modules/
 .vs/
 bin/
 obj/ 
-src/config/node-certificate.json
-src/config/node-certificate-new.json
+node-certificate.json
+src/config/*.*
