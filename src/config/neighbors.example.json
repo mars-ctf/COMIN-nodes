@@ -1,0 +1,38 @@
+{
+  "myself": {
+    "id": "your-node-id-here",
+    "name": "Your-Node-Name",
+    "data": "Your node data",
+    "source-authority": "your-source-authority-id",
+    "proof-certificate": "your-proof-certificate-here",
+    "function": "validator",
+    "address": "cosmos1youraddresshere",
+    "pub-key": "your-public-key-base64",
+    "api-address": "http://your-public-ip:3000"
+  },
+  "neighbornodes": [
+    {
+      "id": "neighbor-1-id",
+      "name": "Neighbor Node 1",
+      "data": "Neighbor data",
+      "source-authority": "neighbor-source-auth",
+      "proof-certificate": "neighbor-proof-cert",
+      "function": "validator",
+      "address": "cosmos1neighboraddress1",
+      "pub-key": "neighbor-pub-key-1",
+      "api-address": "http://neighbor1-ip:3000"
+    },
+    {
+      "id": "neighbor-2-id",
+      "name": "Neighbor Node 2",
+      "data": "Neighbor data",
+      "source-authority": "neighbor-source-auth",
+      "proof-certificate": "neighbor-proof-cert",
+      "function": "certificate-authority",
+      "address": "cosmos1neighboraddress2",
+      "pub-key": "neighbor-pub-key-2",
+      "api-address": "http://neighbor2-ip:3000"
+    }
+  ],
+  "note": "Copy this file to neighbors.json and replace with actual node data"
+}

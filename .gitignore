@@ -1,8 +1,68 @@
+# Node.js
 node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Environment variables
 .env
-*.docx
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# Config files with secrets - DO NOT COMMIT THESE!
+src/config/node-certificate.json    # Contains private keys!
+src/config/neighbors.json           # Contains node IPs and config
+src/config/live-nodes.json          # Generated file
+src/config/node-certificate-new.json
+src/config/node-certificate-new1.json
+src/config/payload-signed.json
+src/config/payload-signed1.json
+secrets/
+*.pem
+*.key
+*.cert
+
+# Temporary/test files in config
+src/config/*.txt
+src/config/*.xml
+src/config/cnp.txt
+src/config/name.txt
+src/config/validator.txt
+src/config/data.txt
+src/config/XMLFile1.xml
+
+# Runtime data
+logs/
+backups/
+*.log
+*.pid
+*.seed
+*.pid.lock
+
+# Coverage directory
+coverage/
+
+# IDE files
+.vscode/
+.idea/
 .vs/
-bin/
-obj/ 
-node-certificate.json
-src/config/*.*
+*.swp
+*.swo
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Docker
+.dockerignore
+docker-data/
+
+# Backup files
+*.backup
+*.old
+
+# NOTE: The following files ARE allowed (should be committed):
+# src/config/node-certificate.example.json
+# src/config/neighbors.example.json
