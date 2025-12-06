@@ -11,6 +11,10 @@
   "license": "ISC",
   "description": "",
   "dependencies": {
+    "@cosmjs/crypto": "^0.37.0",
+    "@cosmjs/encoding": "^0.37.0",
+    "bech32": "^2.0.0",
+    "elliptic": "^6.6.1",
     "express": "^5.2.1"
   },
   "devDependencies": {
