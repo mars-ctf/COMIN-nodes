@@ -10,7 +10,7 @@ app.use(express.json());
 async function loadNodeCertificate() {
     try {
         const data = await fs.readFile(
-            path.join(__dirname, 'node-certificate.json'),
+            path.join(__dirname, 'config/node-certificate.json'),
             'utf8'
         );
         return JSON.parse(data);
