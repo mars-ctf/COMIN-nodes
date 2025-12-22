@@ -1,0 +1,24 @@
+FROM node:18-alpine
+
+WORKDIR /app
+
+# Install dependencies first (for better caching)
+COPY package*.json ./
+RUN npm ci --only=production
+
+# Copy application
+COPY . .
+
+# Create directories and set permissions
+RUN mkdir -p /app/src/config /app/logs \
+    && chown -R node:node /app
+
+USER node
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+    CMD node /app/scripts/docker-healthcheck.js
+
+EXPOSE 3000
+
+CMD ["node", "app.js"]

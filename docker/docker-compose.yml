@@ -1,0 +1,22 @@
+version: '3.8'
+
+services:
+  comin-node:
+    build: .
+    container_name: comin-node
+    restart: unless-stopped
+    ports:
+      - "${NODE_PORT:-3000}:3000"
+    environment:
+      - NODE_PORT=${NODE_PORT:-3000}
+      - NODE_NAME=${NODE_NAME:-COMIN-Node}
+      - NODE_ENV=${NODE_ENV:-production}
+    volumes:
+      - ./data/config:/app/src/config:rw
+      - ./data/logs:/app/logs:rw
+    networks:
+      - comin-network
+
+networks:
+  comin-network:
+    driver: bridge
