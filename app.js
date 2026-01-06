@@ -1,15 +1,80 @@
 const express = require('express');
 const fs = require('fs').promises;
+const fsSync = require('fs');
 const path = require('path');
 const axios = require('axios');
+const https = require('https');
+const http = require('http');
 const app = express();
-const PORT = process.env.PORT || 3000;
+const HTTPS_PORT = process.env.HTTPS_PORT || 3443;
+const HTTP_PORT = process.env.HTTP_PORT || 3080;
 
 app.use(express.json());
 
 // Base directory
 const BASE_DIR = __dirname;
 
+// Path-uri pentru certificate
+const SSL_CERT_PATH = path.join(BASE_DIR, 'src/config/ssl/server.crt');
+const SSL_KEY_PATH = path.join(BASE_DIR, 'src/config/ssl/server.key');
+const SSL_CA_PATH = path.join(BASE_DIR, 'src/config/ssl/ca.crt');
+
+// Verifică existența certificatelor SSL
+function checkSSLCertificates() {
+    const certsExist = {
+        cert: fsSync.existsSync(SSL_CERT_PATH),
+        key: fsSync.existsSync(SSL_KEY_PATH),
+        ca: fsSync.existsSync(SSL_CA_PATH)
+    };
+
+    console.log('\n=== Verificare certificate SSL/TLS ===');
+    console.log(`✓ Certificat server: ${certsExist.cert ? 'GĂSIT' : 'LIPSEȘTE'} (${SSL_CERT_PATH})`);
+    console.log(`✓ Cheie privată: ${certsExist.key ? 'GĂSIT' : 'LIPSEȘTE'} (${SSL_KEY_PATH})`);
+    console.log(`✓ Certificat CA: ${certsExist.ca ? 'GĂSIT' : 'LIPSEȘTE'} (${SSL_CA_PATH})`);
+
+    if (!certsExist.cert || !certsExist.key) {
+        console.warn('\n⚠️  ATENȚIE: Certificate SSL/TLS lipsesc!');
+        console.warn('   Serverul va rula DOAR pe HTTP (nesigur).');
+        console.warn('   Pentru HTTPS, generează certificate cu:');
+        console.warn('   node src/scripts/generate-ssl-certificates.js');
+        return false;
+    }
+
+    console.log('✓ Toate certificatele SSL/TLS sunt prezente.');
+    return true;
+}
+
+// Funcție pentru încărcarea certificatelor SSL
+function loadSSLCertificates() {
+    try {
+        const options = {
+            cert: fsSync.readFileSync(SSL_CERT_PATH),
+            key: fsSync.readFileSync(SSL_KEY_PATH)
+        };
+
+        // Adaugă CA dacă există
+        if (fsSync.existsSync(SSL_CA_PATH)) {
+            options.ca = fsSync.readFileSync(SSL_CA_PATH);
+        }
+
+        // Opțiuni suplimentare pentru securitate
+        options.minVersion = 'TLSv1.2';
+        options.ciphers = [
+            'ECDHE-RSA-AES128-GCM-SHA256',
+            'ECDHE-RSA-AES256-GCM-SHA384',
+            'DHE-RSA-AES128-GCM-SHA256'
+        ].join(':');
+        options.honorCipherOrder = true;
+
+        console.log('✓ Certificate SSL/TLS încărcate cu succes.');
+        return options;
+    } catch (error) {
+        console.error(`❌ Eroare la încărcarea certificatelor SSL: ${error.message}`);
+        return null;
+    }
+}
+
+// [Toate funcțiile existente rămân aceleași: loadNodeCertificate, loadNeighbors, etc.]
 // Funcție pentru încărcarea certificatului nodului
 async function loadNodeCertificate() {
     try {
@@ -84,7 +149,7 @@ async function loadNeighbors() {
     }
 }
 
-// Funcție pentru verificarea unui nod
+// Funcție pentru verificarea unui nod - MODIFICAT pentru HTTPS
 async function checkNodeLive(node) {
     const startTime = Date.now();
     try {
@@ -94,37 +159,107 @@ async function checkNodeLive(node) {
             return { ...node, live: false, lastChecked: new Date().toISOString() };
         }
 
-        // Adăugăm protocol dacă lipsește
-        let url = apiAddress.startsWith('http') ? apiAddress : `http://${apiAddress}`;
+        // Determinați protocolul bazat pe adresă
+        let url = apiAddress;
+        if (!url.startsWith('http://') && !url.startsWith('https://')) {
+            // Încercăm HTTPS prima dată, apoi HTTP ca fallback
+            url = `https://${apiAddress}`;
+        }
 
         // Adăugăm endpoint-ul pentru verificare
         if (!url.endsWith('/')) url += '/';
         const checkUrl = url + 'node-live?id=' + node.id;
 
-        const response = await axios.get(checkUrl, { timeout: 5000 });
+        // Configură axios pentru a accepta self-signed certificates
+        const axiosConfig = {
+            timeout: 5000,
+            httpsAgent: new https.Agent({
+                rejectUnauthorized: false // Acceptă self-signed certificates pentru testare
+            })
+        };
+
+        const response = await axios.get(checkUrl, axiosConfig);
 
         if (response.data.success && response.data.live) {
             return {
                 ...node,
                 live: true,
                 lastChecked: new Date().toISOString(),
-                responseTime: Date.now() - startTime
+                responseTime: Date.now() - startTime,
+                protocol: url.startsWith('https') ? 'HTTPS' : 'HTTP'
             };
         } else {
             return {
                 ...node,
                 live: false,
                 lastChecked: new Date().toISOString(),
-                error: 'Nodul a răspuns dar nu este live'
+                error: 'Nodul a răspuns dar nu este live',
+                protocol: url.startsWith('https') ? 'HTTPS' : 'HTTP'
             };
         }
     } catch (error) {
+        // Încercăm HTTP dacă HTTPS a eșuat
+        try {
+            const apiAddress = node['api-address'] || node.apiAddress;
+            if (apiAddress) {
+                let httpUrl = apiAddress;
+                if (!httpUrl.startsWith('http://') && !httpUrl.startsWith('https://')) {
+                    httpUrl = `http://${apiAddress}`;
+                }
+
+                if (!httpUrl.endsWith('/')) httpUrl += '/';
+                const httpCheckUrl = httpUrl + 'node-live?id=' + node.id;
+
+                const httpResponse = await axios.get(httpCheckUrl, { timeout: 3000 });
+
+                if (httpResponse.data.success && httpResponse.data.live) {
+                    return {
+                        ...node,
+                        live: true,
+                        lastChecked: new Date().toISOString(),
+                        responseTime: Date.now() - startTime,
+                        protocol: 'HTTP',
+                        warning: 'Folosește HTTP (nesigur)'
+                    };
+                }
+            }
+        } catch (httpError) {
+            // Ignoră eroarea HTTP, returnăm eroarea originală HTTPS
+        }
+
         return {
             ...node,
             live: false,
             lastChecked: new Date().toISOString(),
-            error: error.message || 'Eroare de conexiune'
+            error: error.message || 'Eroare de conexiune',
+            protocol: 'HTTP/HTTPS'
         };
+    }
+}
+
+// [Restul funcțiilor rămân identice: saveLiveNodes, API endpoints, etc.]
+// Funcție pentru salvarea nodurilor live
+async function saveLiveNodes(liveNodes) {
+    try {
+        const data = {
+            lastUpdate: new Date().toISOString(),
+            liveNodes: liveNodes,
+            count: liveNodes.length
+        };
+
+        const liveNodesPath = path.join(BASE_DIR, 'src/config/live-nodes.json');
+
+        // Asigură-te că directorul există
+        const configDir = path.join(BASE_DIR, 'src/config');
+        await fs.mkdir(configDir, { recursive: true });
+
+        await fs.writeFile(liveNodesPath, JSON.stringify(data, null, 2), 'utf8');
+
+        console.log(`Noduri live salvate: ${liveNodes.length} noduri`);
+        return true;
+    } catch (error) {
+        console.error('Eroare la salvarea nodurilor live:', error.message);
+        return false;
     }
 }
 
@@ -157,31 +292,6 @@ async function checkAllNodes() {
             error: error.message,
             timestamp: new Date().toISOString()
         };
-    }
-}
-
-// Funcție pentru salvarea nodurilor live
-async function saveLiveNodes(liveNodes) {
-    try {
-        const data = {
-            lastUpdate: new Date().toISOString(),
-            liveNodes: liveNodes,
-            count: liveNodes.length
-        };
-
-        const liveNodesPath = path.join(BASE_DIR, 'src/config/live-nodes.json');
-
-        // Asigură-te că directorul există
-        const configDir = path.join(BASE_DIR, 'src/config');
-        await fs.mkdir(configDir, { recursive: true });
-
-        await fs.writeFile(liveNodesPath, JSON.stringify(data, null, 2), 'utf8');
-
-        console.log(`Noduri live salvate: ${liveNodes.length} noduri`);
-        return true;
-    } catch (error) {
-        console.error('Eroare la salvarea nodurilor live:', error.message);
-        return false;
     }
 }
 
@@ -231,7 +341,8 @@ app.get('/node-live', async (req, res) => {
             nodeName: nodeCertificate.name,
             live: isLive,
             function: nodeCertificate.function,
-            address: nodeCertificate.address
+            address: nodeCertificate.address,
+            protocol: req.secure ? 'HTTPS' : 'HTTP'
         });
     } catch (error) {
         res.status(500).json({
@@ -356,9 +467,29 @@ app.get('/node-certificate', async (req, res) => {
     }
 });
 
+// API nou: /ssl-info - returnează informații despre SSL/TLS
+app.get('/ssl-info', (req, res) => {
+    const sslInfo = {
+        secure: req.secure,
+        protocol: req.protocol,
+        hostname: req.hostname,
+        certificates: checkSSLCertificates(),
+        recommendedPorts: {
+            http: HTTP_PORT,
+            https: HTTPS_PORT
+        }
+    };
+
+    res.json({
+        success: true,
+        ssl: sslInfo
+    });
+});
+
 // Ruta principală pentru test
 app.get('/', (req, res) => {
-    res.send('Server COMIN API is running - Use /nodes, /neighbors, /live-nodes endpoints');
+    const protocol = req.secure ? 'HTTPS' : 'HTTP';
+    res.send(`Server COMIN API is running on ${protocol} - Use /nodes, /neighbors, /live-nodes endpoints`);
 });
 
 // Ruta pentru health check
@@ -372,8 +503,9 @@ app.get('/health', async (req, res) => {
             node: nodeCertificate.name,
             nodeId: nodeCertificate.id,
             neighborsCount: neighbors.neighbornodes.length,
+            protocol: req.secure ? 'HTTPS' : 'HTTP',
             timestamp: new Date().toISOString(),
-            version: '1.0.0'
+            version: '1.1.0'
         });
     } catch (error) {
         res.status(500).json({
@@ -398,54 +530,114 @@ function startPeriodicCheck() {
     }, 30000);
 }
 
-// Pornire server
-app.listen(PORT, async () => {
-    console.log(`Server COMIN API rulează pe portul ${PORT}`);
-    console.log(`Director curent: ${BASE_DIR}`);
+// Pornire server cu suport HTTPS și HTTP
+async function startServer() {
+    const hasSSL = checkSSLCertificates();
+    let httpsServer = null;
+    let httpServer = null;
+
+    // Pornește server HTTPS dacă certificatele există
+    if (hasSSL) {
+        const sslOptions = loadSSLCertificates();
+        if (sslOptions) {
+            httpsServer = https.createServer(sslOptions, app);
+            httpsServer.listen(HTTPS_PORT, () => {
+                console.log(`\n✅ Server HTTPS COMIN API rulează pe portul ${HTTPS_PORT}`);
+                console.log(`   🔐 Accesează: https://localhost:${HTTPS_PORT}`);
+                console.log(`   📄 Certificat: ${SSL_CERT_PATH}`);
+            });
+
+            // Gestionare erori HTTPS
+            httpsServer.on('error', (error) => {
+                console.error(`❌ Eroare server HTTPS: ${error.message}`);
+            });
+        }
+    }
+
+    // Pornește server HTTP întotdeauna (pentru compatibilitate)
+    httpServer = http.createServer(app);
+    httpServer.listen(HTTP_PORT, async () => {
+        console.log(`\n✅ Server HTTP COMIN API rulează pe portul ${HTTP_PORT}`);
+        console.log(`   🔓 Accesează: http://localhost:${HTTP_PORT}`);
+
+        if (!hasSSL) {
+            console.log(`\n⚠️  MODUL NESIGUR: Serverul rulează DOAR pe HTTP.`);
+            console.log(`   Pentru HTTPS, generează certificate SSL/TLS.`);
+        }
+    });
+
+    // Afișează informații de conectare
+    console.log('\n' + '='.repeat(60));
+    console.log('SERVER COMIN API - CONEXIUNI DISPONIBILE:');
+    console.log('='.repeat(60));
+
+    if (httpsServer) {
+        console.log(`🔐 HTTPS (SECURIZAT):`);
+        console.log(`   • https://localhost:${HTTPS_PORT}`);
+        console.log(`   • https://[IP_ADRESA]:${HTTPS_PORT}`);
+        console.log(`   • Port: ${HTTPS_PORT} (recomandat pentru producție)`);
+    }
+
+    console.log(`\n🔓 HTTP (DEZVOLTARE):`);
+    console.log(`   • http://localhost:${HTTP_PORT}`);
+    console.log(`   • http://[IP_ADRESA]:${HTTP_PORT}`);
+    console.log(`   • Port: ${HTTP_PORT} (doar pentru test)`);
+
+    console.log('\n📡 ENDPOINTS DISPONIBILE:');
+    console.log(`   • /              - Pagina principală`);
+    console.log(`   • /health        - Verificare status`);
+    console.log(`   • /ssl-info      - Informații SSL/TLS`);
+    console.log(`   • /nodes         - Informații nod curent`);
+    console.log(`   • /neighbors     - Listă vecini`);
+    console.log(`   • /live-nodes    - Noduri active`);
+    console.log(`   • /node-live?id= - Verificare nod specific`);
+    console.log('='.repeat(60));
 
     try {
-        // Încarcă certificatul
+        // Încarcă certificatul nodului
         const nodeCertificate = await loadNodeCertificate();
-        console.log(`\n=== Nod încărcat ===`);
-        console.log(`Nume: ${nodeCertificate.name}`);
-        console.log(`ID: ${nodeCertificate.id}`);
-        console.log(`Funcție: ${nodeCertificate.function}`);
-        console.log(`Adresă Cosmos: ${nodeCertificate.address}`);
+        console.log(`\n=== NOD ÎNCĂRCAT ===`);
+        console.log(`📛 Nume: ${nodeCertificate.name}`);
+        console.log(`🔑 ID: ${nodeCertificate.id}`);
+        console.log(`⚙️  Funcție: ${nodeCertificate.function}`);
+        console.log(`📍 Adresă Cosmos: ${nodeCertificate.address}`);
 
         // Încarcă vecinii
         const neighbors = await loadNeighbors();
-        console.log(`\n=== Configurație vecini ===`);
-        console.log(`Vecini configurați: ${neighbors.neighbornodes.length} noduri`);
+        console.log(`\n=== CONFIGURAȚIE VECINI ===`);
+        console.log(`🤝 Vecini configurați: ${neighbors.neighbornodes.length} noduri`);
 
         if (neighbors.neighbornodes.length > 0) {
             neighbors.neighbornodes.forEach((node, index) => {
-                console.log(`${index + 1}. ${node.name} - ${node['api-address'] || 'Fără adresă API'}`);
+                const apiAddr = node['api-address'] || node.apiAddress || 'Fără adresă API';
+                console.log(`${index + 1}. ${node.name} - ${apiAddr}`);
             });
         } else {
-            console.log('Niciun vecin configurat. Folosește fișierul exemplu ca ghid.');
+            console.log('ℹ️  Niciun vecin configurat. Folosește neighbors.example.json ca ghid.');
         }
 
         // Pornim verificarea periodică
         startPeriodicCheck();
 
         // Verificare inițială
-        console.log('\n=== Verificare inițială noduri ===');
+        console.log('\n=== VERIFICARE INIȚIALĂ NODURI ===');
         await checkAllNodes();
 
-        console.log('\n=== Server pornit cu succes ===');
-        console.log('API Endpoints disponibile:');
-        console.log(`  http://localhost:${PORT}/`);
-        console.log(`  http://localhost:${PORT}/health`);
-        console.log(`  http://localhost:${PORT}/nodes`);
-        console.log(`  http://localhost:${PORT}/neighbors`);
-        console.log(`  http://localhost:${PORT}/live-nodes`);
-        console.log(`  http://localhost:${PORT}/node-live?id=${nodeCertificate.id}`);
-
     } catch (error) {
-        console.error('\n=== Avertisment ===');
-        console.error('Eroare la inițializare:', error.message);
-        console.log('\nServerul rulează cu configurație default.');
+        console.error('\n⚠️  ATENȚIE LA INIȚIALIZARE:');
+        console.error(`   ${error.message}`);
+        console.log('\nℹ️  Serverul rulează cu configurație basic.');
     }
-});
 
-module.exports = app; // Pentru testing
+    return { httpsServer, httpServer };
+}
+
+// Pornire server
+if (require.main === module) {
+    startServer().catch(error => {
+        console.error('❌ Eroare critică la pornirea serverului:', error);
+        process.exit(1);
+    });
+}
+
+module.exports = { app, startServer, checkSSLCertificates, loadSSLCertificates }; // Pentru testing
